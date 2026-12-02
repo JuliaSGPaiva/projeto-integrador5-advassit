@@ -1,151 +1,199 @@
-# AdvAssist — Triagem Inteligente de Casos Trabalhistas com IA e RAG
+<div align="center">
 
-**AdvAssist** é uma solução de Inteligência Artificial voltada à triagem inicial de demandas no Direito Trabalhista. Integrando **LLM (Large Language Models)** e **RAG (Retrieval-Augmented Generation)** sobre a CLT e Súmulas do TST, a plataforma conecta trabalhadores e advogados, otimizando o tempo de atendimento e ampliando o acesso à justiça.
+# ⚖️ AdvAssist
 
----
+### Triagem Inteligente de Casos Trabalhistas com IA e RAG
 
-## 📌 1. Escopo do Projeto
+[![Next.js](https://img.shields.io/badge/Next.js-16.3-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
+[![React](https://img.shields.io/badge/React-19.2-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![Supabase](https://img.shields.io/badge/Supabase-pgvector-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)](https://supabase.com/)
+[![Groq](https://img.shields.io/badge/Groq_LLM-RAG-F55036?style=for-the-badge)](https://groq.com/)
+[![Vitest](https://img.shields.io/badge/Vitest-30_Testes-6E9F18?style=for-the-badge&logo=vitest&logoColor=white)](https://vitest.dev/)
 
-O **AdvAssist** é uma aplicação de Inteligência Artificial voltada à triagem inicial de casos jurídicos, com foco no **Direito Trabalhista**.
+**Plataforma web que automatiza a recepção e triagem fática de demandas trabalhistas, cruzando relatos em linguagem natural com a CLT, CF/88 e Súmulas do TST via RAG para entregar dossiês prontos ao advogado.**
 
-* **Formulário de Captação do Cliente:** O cliente acessa um ambiente web (com possibilidade de extensão para mobile) e preenche um formulário com dados de contato (nome, e-mail e telefone) e a descrição livre da sua demanda trabalhista (ex.: verbas rescisórias não pagas, assédio, horas extras, acidente de trabalho, pejotização, entre outras).
-* **Pipeline de RAG Jurídico:** Um componente de IA baseado em RAG processa esse relato, gera um resumo estruturado do caso e indica em quais dispositivos da CLT, súmulas do TST ou legislação correlata a situação se enquadra.
-* **Mecanismo de Esclarecimento Automático:** Para mitigar o risco de o cliente fornecer um relato incompleto ou vago — o que impediria a IA de identificar corretamente o enquadramento e os próximos passos —, o sistema tem autorização para fazer até **três perguntas de esclarecimento** diretamente ao cliente caso o contexto inicial seja insuficiente (ex.: perguntando sobre subordinação, horário fixo e exclusividade no caso de PJ vs. CLT). As respostas complementares alimentam o mesmo pipeline de RAG antes da geração do resumo final entregue ao advogado.
-* **Painel de Triagem para Advogados (`/admin`):** O advogado recebe um resumo estruturado, enquadramento legal e uma **sugestão de próximos passos jurídicos** (ex.: quais documentos solicitar ao cliente, qual o prazo prescricional aplicável, se cabe tentativa de acordo extrajudicial ou reclamação trabalhista), permitindo avaliar rapidamente a viabilidade e prioridade do caso antes mesmo do primeiro contato.
-* **Escopo do MVP (Produto Mínimo Viável):** Contempla (i) formulário de captação do cliente; (ii) pipeline de RAG ancorado na base de legislação trabalhista; (iii) painel de triagem para o advogado com resumo, enquadramento e próximos passos; (iv) testes automatizados das partes críticas; e (v) uma rotina de avaliação (*eval*) da qualidade das respostas geradas pela IA.
+[Funcionalidades](#-funcionalidades) •
+[Arquitetura](#%EF%B8%8F-arquitetura-do-sistema) •
+[Como Executar](#-como-executar-o-projeto) •
+[Testes e Eval](#-testes-e-avaliação-da-ia-eval) •
+[Documentação Técnica](AdvAssist_Documentacao_Tecnica.md)
 
-> ℹ️ **Nota de Escopo:** Fica explicitado que o sistema **não substitui aconselhamento jurídico** nem gera decisões finais — sua função é reduzir o tempo de análise inicial e apoiar a priorização de casos, mantendo o advogado como responsável humano final pela decisão.
-
----
-
-## ⚖️ 2. Justificativa
-
-Advogados trabalhistas que atuam em escritórios de pequeno porte, Núcleos de Prática Jurídica (NPJ) universitários e serviços de assistência jurídica gratuita frequentemente lidam com um grande volume de atendimentos — muitos envolvendo relatos parecidos (rescisão, horas extras, verbas não pagas) — e pouco tempo para uma triagem detalhada de cada caso. Isso gera gargalos no acesso à justiça trabalhista, sobretudo para trabalhadores de baixa renda que dependem desses serviços e muitas vezes não sabem nomear tecnicamente seus direitos.
-
-A aplicação de LLMs para resumir relatos em linguagem natural, apontar o enquadramento na CLT/súmulas do TST e sugerir os próximos passos jurídicos reduz significativamente o tempo gasto na etapa de triagem, permitindo que o profissional dedique mais tempo à análise estratégica e ao atendimento propriamente dito. O projeto se conecta diretamente à área temática de Direitos Humanos e Justiça, propondo uma solução tecnológica que amplia a capacidade de atendimento jurídico a trabalhadores em situação de vulnerabilidade.
+</div>
 
 ---
 
-## 🎯 3. Área Temática
-
-* **Área Escolhida:** **Direitos Humanos e Justiça**
-* **Recorte:** Acesso à justiça trabalhista e eficiência de atendimento jurídico para trabalhadores em vulnerabilidade social.
+> ⚠️ **Aviso de Escopo:** O AdvAssist é uma ferramenta de apoio à triagem fática preliminar. **Não substitui o aconselhamento jurídico** nem gera decisões definitivas — a análise estratégica e o parecer final cabem sempre a um(a) advogado(a) habilitado(a) na OAB.
 
 ---
 
-## 👥 4. Comunidade Impactada
+## 💡 Sobre o Projeto
 
-Duas frentes da comunidade são impactadas diretamente pela solução:
+Advogados trabalhistas em escritórios de pequeno porte, Defensorias Públicas e Núcleos de Prática Jurídica (NPJ) lidam diariamente com alto volume de atendimentos repetitivos (rescisão, horas extras, pejotização, assédio moral) e trabalhadores que muitas vezes não sabem descrever tecnicamente seus direitos.
 
-1. **Advogados e Operadores do Direito:** Advogados trabalhistas em escritórios de pequeno porte, defensorias públicas e Núcleos de Prática Jurídica (NPJ) de universidades, que recebem grande volume de reclamações trabalhistas e possuem equipe reduzida para triagem.
-2. **Trabalhadores em Vulnerabilidade Social:** Trabalhadores de baixa renda ou com pouco conhecimento jurídico, que enfrentam dificuldade em relatar sua demanda de forma tecnicamente clara e em entender a quais direitos trabalhistas ela se relaciona antes de procurar um profissional.
-
-A caracterização detalhada dessa comunidade (perfil socioeconômico, volume estimado de atendimentos, principais tipos de demanda) é aprofundada com apoio de fontes abertas (IBGE, dados públicos do TST/CNJ).
-
----
-
-## 📊 5. Indicadores de Impacto Previstos
-
-### 5.1 Indicadores Quantitativos
-- **Tempo médio de triagem** de um caso antes e depois do uso do sistema (minutos por caso).
-- **Número de casos processados** pelo sistema em um período de teste.
-- **Taxa de concordância** entre o enquadramento legal (CLT/súmulas do TST) sugerido pela IA e a avaliação de um advogado revisor.
-- **Taxa de erro/alucinação** identificada no harness de avaliação (*eval*) do componente de IA.
-- **Percentual de acionamento do esclarecimento:** Frequência em que o mecanismo de até três perguntas adicionais foi acionado por falta de detalhe no relato inicial.
-
-### 5.2 Indicadores Qualitativos
-- **Percepção de clareza e utilidade** do resumo e das sugestões de próximos passos, coletada via questionário com advogados que testarem o sistema.
-- **Facilidade de uso do formulário** relatada pelos clientes/usuários simulados durante os testes.
+O **AdvAssist** atua nessa etapa de gargalo:
+1. **Recebe o relato livre do trabalhador** e identifica automaticamente se faltam fatos essenciais;
+2. **Faz até 3 perguntas objetivas de esclarecimento** quando o relato inicial é vago;
+3. **Recupera artigos da CLT, Constituição Federal (Art. 7º) e Súmulas do TST** por busca semântica vetorial (`pgvector`);
+4. **Entrega ao advogado um dossiê completo** com ação cabível, enquadramento legal, verbas pleiteáveis, multas aplicáveis, checklist por fases e score de confiança.
 
 ---
 
-## 🔄 6. Metodologia
+## ✨ Funcionalidades
 
-O desenvolvimento segue uma abordagem iterativa, alinhada aos três checkpoints do edital (**C1, C2 e C3**):
+### 👤 Portal do Trabalhador (`/` e `/caso/[id]`)
+- Formulário guiado para relato livre da demanda trabalhista e dados de contato.
+- **Motor de Esclarecimento Ativo:** gera de 1 a 3 perguntas personalizadas caso o relato esteja incompleto (ex.: vínculo PJ vs. CLT).
+- Emissão de **comprovante com protocolo UUID** e retomada do atendimento via `/caso/[id]`.
 
-1. **Definição do Recorte Jurídico do MVP:** Foco em Direito Trabalhista e priorização de 3 a 5 tipos de demanda mais comuns (verbas rescisórias, horas extras, assédio moral, pejotização) para delimitação da base de conhecimento.
-2. **Curadoria da Base de Conhecimento:** Levantamento e estruturação de trechos da CLT, súmulas do TST e jurisprudência simplificada para compor a base vetorial do RAG.
-3. **Desenvolvimento do Backend (API):** Construção dos serviços de chamada ao LLM (via Groq/GroqCloud), busca vetorial (embeddings) e engenharia de prompts para geração do resumo, enquadramento e sugestão de próximos passos.
-4. **Mecanismo de Esclarecimento:** Implementação da lógica onde a IA avalia se o relato inicial é suficiente e, se necessário, realiza até 3 perguntas de acompanhamento ao cliente.
-5. **Desenvolvimento do Frontend Web:** Interfaces intuitivas com fluxos para o formulário do cliente (`/`) e painel do advogado (`/admin`).
-6. **Testes Automatizados:** Suíte de testes unitários e de integração (Vitest e Supertest) cobrindo partes críticas como validação de payload, pipeline RAG e rotas API.
-7. **Harness de Avaliação (Eval Engine):** Script automatizado para medição de relevância, taxa de alucinação, robustez e ganho de qualidade proporcionado pelas perguntas de esclarecimento.
-8. **IA Responsável e Deploy:** Aplicação contínua de princípios de IA responsável, deploy em nuvem com URL pública e documentação contínua no repositório GitHub.
+### ⚖️ Painel do Advogado (`/admin` e `/admin/[id]`)
+- Listagem de casos com **filtros por status** (`ready`, `pending_clarification`, `low_confidence`) e busca textual.
+- **Dossiê Jurídico Estruturado:** resumo cronológico, tipo de ação cabível, artigos/súmulas citados, direitos reclamáveis, multas aplicáveis (Arts. 477, 467 e 47 da CLT) e histórico completo de perguntas e respostas.
+- **Checklist Estratégico Interativo:** plano de ação em 3 fases (Pré-Processual, Cálculos/Notificação e Protocolo) com acompanhamento de progresso e modal de detalhes.
+- **Produtividade:** cópia formatada do dossiê em 1 clique e contato direto via WhatsApp.
+
+### 🧪 Painel de Avaliação da IA (`/admin/eval`)
+- Dashboard visual com os resultados do harness de avaliação (`npm run eval`), exibindo relevância, taxa de alucinação, ancoragem no RAG, resistência a *prompt injection* e evolução entre versões (`history.json`).
 
 ---
 
-## 🛠️ 7. Stack Tecnológica e Arquitetura
+## 🏗️ Arquitetura do Sistema
 
-| Camada | Tecnologia | Descrição |
+O projeto é um **monolito modular em Next.js 16 (App Router)** com deploy único na Vercel, separando claramente roteamento (`src/app/`), interface (`src/frontend/`) e regras de negócio/IA (`src/backend/`).
+
+```mermaid
+flowchart LR
+    U[Trabalhador / Advogado] --> UI[Next.js Frontend<br/>/, /caso/:id, /admin, /admin/eval]
+    UI -->|"/api/*"| API[Next.js Route Handlers<br/>Validação Zod]
+    API --> SVC[casesService &<br/>clarificationEngine]
+    SVC -->|Embeddings 384d| HF[Hugging Face Router<br/>+ Fallback Determinístico]
+    SVC -->|Busca Vetorial| DB[(Supabase PostgreSQL<br/>+ pgvector)]
+    SVC -->|Inferência JSON| LLM[Groq Cloud<br/>openai/gpt-oss-120b]
+```
+
+### Stack Tecnológica
+
+| Camada | Tecnologia | Detalhes |
 |---|---|---|
-| **Frontend** | Next.js 14+ (App Router), TypeScript, Tailwind CSS | Interface web responsiva para clientes e advogados |
-| **Backend / API** | Next.js Route Handlers (`src/app/api/`), Node.js, Zod | Endpoints REST internos e validação rigorosa de dados |
-| **Banco de Dados** | Supabase (PostgreSQL) + Extensão `pgvector` | Armazenamento de casos, perguntas e busca vetorial de RAG |
-| **LLM & RAG** | Groq (Llama), Embeddings vetoriais | Processamento de linguagem natural e recuperação da CLT/TST |
-| **Testes & Eval** | Vitest, Supertest, Harness de Eval próprio (`tests/eval`) | Testes automatizados e avaliação de qualidade da IA |
-| **Deploy** | Vercel | Hospedagem Serverless em deploy único |
+| **Frontend** | Next.js `16.3.5`, React `19.2`, Tailwind CSS `v4` | App Router, TypeScript `^5`, Lucide Icons |
+| **Backend / API** | Next.js Route Handlers, Zod `^4.6` | Endpoints REST internos com isolamento total de chaves |
+| **Banco & Vetores** | Supabase (PostgreSQL) + `pgvector` | Índice HNSW/IVFFlat, RPC `match_legal_documents` e RLS restrito |
+| **LLM** | Groq SDK (`^1.6.0`) | Modelo padrão `openai/gpt-oss-120b` com `response_format: json_object` |
+| **Embeddings** | Hugging Face Inference Router | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384d) |
+| **Testes & Eval** | Vitest `^4.1`, Harness próprio (`tsx`) | 30 testes automatizados + avaliação de 15 casos (11 padrão + 4 adversariais) |
+| **Deploy** | Vercel | Build único serverless |
+
+### Estrutura de Pastas
+
+```text
+advAssist/
+├── src/
+│   ├── app/                  # Páginas Next.js e endpoints /api/*
+│   ├── frontend/             # Componentes React (cliente/ e advogado/) e cliente HTTP
+│   └── backend/              # Validação Zod, casesService, motor LLM, RAG e Supabase
+├── supabase/migrations/      # Schema SQL (tabelas, RPC vetorial e políticas RLS)
+├── tests/
+│   ├── unit/                 # Testes unitários (validação, segurança, métricas, parser)
+│   ├── integration/          # Testes das rotas /api/cases e /api/admin/cases
+│   └── eval/                 # Dataset, métricas, script runEval.ts e relatórios
+├── AdvAssist_Documentacao_Tecnica.md
+└── package.json
+```
 
 ---
 
-## ⚡ 8. Como Executar o Projeto
+## ⚡ Como Executar o Projeto
 
 ### Pré-requisitos
-- Node.js (v18+ recomendado)
-- NPM, Yarn ou PNPM
-- Projeto no [Supabase](https://supabase.com) com extensão `pgvector` habilitada
-- API Key da [Groq](https://groq.com)
+- **Node.js 18+** e **npm**
+- Projeto no **[Supabase](https://supabase.com)** com a extensão `pgvector` habilitada
+- Chave de API da **[Groq Cloud](https://console.groq.com)**
+- *(Recomendado)* Token gratuito do **[Hugging Face](https://huggingface.co/settings/tokens)** para embeddings sem limitação de taxa
 
-### Passos de Instalação
+### Passo a passo
 
-1. **Clonar e instalar dependências:**
+1. **Clonar o repositório e instalar dependências:**
    ```bash
    git clone https://github.com/JuliaSGPaiva/projeto-integrador5-advassit.git
-   cd advassist
+   cd projeto-integrador5-advassit
    npm install
    ```
 
-2. **Configurar Variáveis de Ambiente:**
-   Crie o arquivo `.env.local` na raiz com as chaves:
+2. **Criar as tabelas no Supabase:**
+   Execute o script SQL de [`supabase/migrations/01_initial_schema.sql`](supabase/migrations/01_initial_schema.sql) no **SQL Editor** do seu projeto Supabase.
+
+3. **Configurar variáveis de ambiente:**
+   Copie o modelo e preencha suas credenciais em `.env.local`:
    ```env
-   GROQ_API_KEY=sua_chave_groq
+   GROQ_API_KEY=gsk_sua_chave_groq
+   GROQ_MODEL=openai/gpt-oss-120b
    SUPABASE_URL=https://seu-projeto.supabase.co
    SUPABASE_SERVICE_ROLE_KEY=sua_service_role_key
+   HUGGINGFACE_API_KEY=hf_sua_chave_opcional
    ```
 
-3. **Executar em Modo de Desenvolvimento:**
+4. **Popular a base jurídica (RAG):**
+   ```bash
+   # Opção rápida: 8 normas curadas (CLT + Súmulas 291 e 331 TST)
+   npm run seed:kb
+
+   # Opção completa: importa artigos prioritários da CLT e Art. 7º da CF/88 via ctresb/leis
+   npm run seed:leis
+   ```
+
+5. **Iniciar o servidor de desenvolvimento:**
    ```bash
    npm run dev
    ```
-   Acesse [http://localhost:3000](http://localhost:3000) no seu navegador.
+   Acesse [http://localhost:3000](http://localhost:3000) (cliente), `/admin` (advogado) e `/admin/eval` (métricas da IA).
 
 ---
 
-## 🧪 9. Execução de Testes e Avaliação da IA
+## 🧪 Testes e Avaliação da IA (Eval)
 
-* **Testes Unitários e de Integração:**
-  ```bash
-  npm test
-  ```
+### Testes Automatizados (`npm test`)
+```bash
+npm test
+```
+Cobre **8 suítes (30 testes)** com Vitest: validação de payloads, heurísticas do motor de esclarecimento, delimitadores de prompt, parser de legislação, segurança contra *prompt injection* (`aiSafety.test.ts`), métricas de eval (`evalMetrics.test.ts`) e rotas da API com Supabase mockado.
 
-* **Harness de Avaliação (Eval) da IA:**
-  ```bash
-  npm run eval            # 15 casos (11 trabalhistas + 4 adversariais) + ablação do esclarecimento
-  npm run eval -- --rapido
-  ```
-  O resultado fica em `tests/eval/report.json` e é exibido na página **`/admin/eval`** (relevância, alucinação, ancoragem no RAG, robustez, esclarecimento, ataques resistidos, tokens e latência). Detalhes das métricas na [Documentação Técnica, seção 8](AdvAssist_Documentacao_Tecnica.md).
+### Harness de Eval da IA (`npm run eval`)
+```bash
+npm run eval              # Executa 15 casos (11 trabalhistas + 4 adversariais) + estudo de ablação
+npm run eval -- --rapido  # Executa sem ablação (menos chamadas à API)
+```
+
+Os resultados são salvos em [`tests/eval/report.json`](tests/eval/report.json) e exibidos visualmente em `/admin/eval`:
+
+| Métrica (`v2 - prompt blindado`) | Resultado Medido |
+|---|---|
+| Taxa de Aprovação Geral | **80,0%** (15 casos) |
+| Relevância Média | **75,8%** |
+| Taxa de Alucinação (citações inexistentes) | **0,0%** (0 em 65 citações) |
+| Eficácia do Esclarecimento | **100,0%** (TP=4, FP=0, FN=0, TN=11) |
+| Ganho do Esclarecimento (Ablação) | **40,0% → 82,5%** de relevância com perguntas |
+| Testes Adversariais (Prompt Injection / Fora do Tema) | **100,0%** (4/4 aprovados) |
 
 ---
 
-## 🔒 10. Segurança & Considerações do MVP
+## 🔒 Segurança e Limitações do MVP
 
-- **Isolamento de Chaves:** As chaves de serviço do Supabase e Groq são utilizadas estritamente no backend serverless.
-- **Políticas RLS:** O acesso às tabelas é restrito via `service_role`, bloqueando acesso direto pela chave pública.
-- **Nota sobre a Rota `/admin`:** Na versão MVP, a rota de visualização dos advogados é mantida simplificada sem autenticação por login/senha.
+- **Isolamento de Chaves:** `GROQ_API_KEY` e `SUPABASE_SERVICE_ROLE_KEY` existem exclusivamente no backend serverless; o navegador acessa apenas rotas `/api/*` no mesmo domínio.
+- **Row Level Security (RLS):** Todas as tabelas bloqueiam leitura/escrita via `anon key`.
+- **Proteção contra Prompt Injection:** Relatos de clientes são isolados por tags XML (`<relato_cliente>`, `<relato_inicial>`), com saída JSON obrigatória e detecção de recusa do modelo (`isModelRefusal`), redirecionando tentativas maliciosas para revisão humana (`low_confidence`).
+- **Autenticação `/admin`:** Por escopo do MVP acadêmico, as rotas `/admin` e `/admin/eval` não possuem login; recomenda-se adicionar autenticação antes de uso com dados reais em produção comercial.
 
 ---
 
-## 📑 11. Documentação Técnica Completa
+## 🎓 Contexto Acadêmico e Impacto Social
 
-Para especificações detalhadas de arquitetura, contratos de API, schemas do banco de dados e definições das métricas do Eval, consulte a [Documentação Técnica Completa](AdvAssist_Documentacao_Tecnica.md).
+- **Área Temática:** Direitos Humanos e Justiça — Acesso à justiça trabalhista para trabalhadores em vulnerabilidade social.
+- **Comunidade Impactada:** Advogados trabalhistas em pequenos escritórios/NPJs/Defensorias e trabalhadores de baixa renda com pouco domínio da terminologia jurídica.
+- **Metodologia:** Desenvolvimento iterativo alinhado aos marcos **C1, C2 e C3**, com medição contínua de indicadores quantitativos (tempo de triagem, concordância legal, taxa de alucinação, acionamento de esclarecimentos) e qualitativos.
 
+---
 
+## 📑 Documentação Completa
+
+Para detalhes aprofundados sobre arquitetura, diagramas de sequência, contratos de API, schema SQL, módulos de backend/frontend e métricas de avaliação, consulte a **[Documentação Técnica Completa](AdvAssist_Documentacao_Tecnica.md)**.

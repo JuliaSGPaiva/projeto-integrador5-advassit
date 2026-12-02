@@ -1,425 +1,446 @@
-# AdvAssist — Documentação Técnica
+# AdvAssist — Documentação Técnica e Arquitetura
 
-Triagem inteligente de casos trabalhistas com IA e RAG.
-Este documento descreve a arquitetura, o modelo de dados, as rotas de frontend e backend, as histórias de usuário e o harness de avaliação (eval) da IA, com detalhe suficiente para que o projeto seja implementado do zero.
+**AdvAssist** é uma aplicação web de triagem inteligente de casos trabalhistas que combina **Next.js (App Router)**, **RAG (Retrieval-Augmented Generation)** com **Supabase + `pgvector`** e **LLM via Groq Cloud** para receber relatos de trabalhadores, conduzir perguntas de esclarecimento quando necessário e gerar dossiês jurídicos estruturados para advogados.
+
+> Este documento reflete fielmente o código-fonte implementado no repositório.
 
 ---
 
 ## 1. Visão Geral da Arquitetura
 
-O sistema é **um único projeto Next.js, com um único deploy na Vercel**. A separação entre frontend e backend é **de pastas/módulos**, não de projetos ou de deploys:
+O projeto adota uma arquitetura **monolito modular em Next.js 16** com deploy único na Vercel. A separação entre interface, roteamento e regras de negócio ocorre por camadas de diretórios dentro de `src/`:
 
-```
-advassist/
-├── src/
-│   ├── app/        → Next.js App Router — apenas rotas (páginas + endpoints da API)
-│   ├── frontend/   → toda a UI: componentes, hooks, lib de chamada à API
-│   └── backend/    → toda a lógica de negócio: RAG, LLM, validação, acesso ao Supabase
-└── tests/          → testes unitários, de integração e o harness de avaliação (eval)
+```text
+src/
+├── app/        → Camada de roteamento Next.js App Router (páginas + Route Handlers REST)
+├── frontend/   → Camada de apresentação (componentes React Client + cliente HTTP `api.ts`)
+└── backend/    → Camada de domínio e infraestrutura (validação, serviços, RAG, LLM, Supabase)
 ```
 
-- A pasta `app/` existe porque o Next.js exige esse diretório para o roteamento — mas ela funciona como uma **camada fina**: as páginas em `app/` só importam componentes de `frontend/`, e as rotas de API em `app/api/` só importam e chamam funções de `backend/`. Nenhuma lógica de negócio fica dentro de `app/`.
-- O frontend nunca acessa o banco de dados ou o LLM diretamente — ele chama as rotas internas `/api/...` do próprio Next.js (mesmo domínio, sem necessidade de URL externa).
-- `backend/` é o único lugar com as chaves sensíveis (Supabase Service Role, Groq API Key) e concentra toda a lógica de RAG, geração de perguntas de esclarecimento e persistência. Essas chaves só existem no lado servidor (Route Handlers), nunca em código que roda no navegador.
-- **Banco de dados**: Supabase (Postgres), incluindo a extensão `pgvector` para a busca vetorial do RAG.
-- **Não há login/senha nesta fase (MVP)**: o usuário comum acessa a rota raiz `/` para abrir um caso; o advogado acessa a rota `/admin` para ver os casos recebidos. Essa decisão é registrada como uma limitação conhecida do MVP (ver Seção 9 — Segurança).
+### Princípios Arquiteturais
 
-### 1.1 Diagrama de fluxo (alto nível)
+1. **Camada de Roteamento Fina (`src/app/`):**
+   - As páginas (`page.tsx`) apenas compõem ou renderizam componentes de `src/frontend/`.
+   - As rotas de API (`src/app/api/**/route.ts`) apenas validam a entrada HTTP (via Zod) e delegam para `src/backend/services/`.
+2. **Isolamento de Credenciais e Acesso a Dados:**
+   - O navegador nunca se comunica diretamente com o Supabase, Groq ou Hugging Face.
+   - Todas as chamadas externas e leituras/escritas em banco ocorrem exclusivamente no servidor (`src/backend/`), usando `SUPABASE_SERVICE_ROLE_KEY`, `GROQ_API_KEY` e `HUGGINGFACE_API_KEY`.
+3. **Degradação Graciosa (Resiliência):**
+   - O sistema possui fallbacks explícitos em três pontos críticos: geração de embeddings (Hugging Face → vetor determinístico), recuperação RAG (`pgvector` → busca por palavras-chave no acervo local) e inferência LLM (Groq → heurística local com `confidence_score = 0.4`, encaminhando o caso para `low_confidence`).
+4. **Rastreabilidade para Auditoria (Eval):**
+   - Os serviços de IA expõem variantes `*Detailed()` que retornam `AiCallTrace` (origem `llm` ou `fallback`, tokens, latência, modo de recuperação e campos preenchidos por padrão), permitindo auditoria objetiva pelo harness de avaliação.
 
+### 1.1 Diagrama de Arquitetura de Componentes
+
+```mermaid
+flowchart TB
+    subgraph ClientSide["Navegador (Cliente & Advogado)"]
+        UI_Client["Páginas do Trabalhador<br/>/ e /caso/[id]"]
+        UI_Admin["Painel do Advogado & Eval<br/>/admin, /admin/[id], /admin/eval"]
+        ApiClient["src/frontend/lib/api.ts"]
+        UI_Client --> ApiClient
+        UI_Admin --> ApiClient
+    end
+
+    subgraph NextServer["Next.js 16 App Router (Serverless / Node.js)"]
+        API_Cases["/api/cases<br/>/api/cases/[id]<br/>/api/cases/[id]/clarify"]
+        API_Admin["/api/admin/cases<br/>/api/admin/cases/[id]"]
+
+        Validation["src/backend/lib/validation.ts<br/>(Zod Schemas)"]
+        CasesSvc["src/backend/services/casesService.ts"]
+        Engine["clarificationEngine.ts<br/>(Suficiência + Análise + Fallback)"]
+        Prompts["promptTemplates.ts<br/>(Delimitadores XML + JSON estrito)"]
+        Retrieve["rag/retrieve.ts<br/>(Busca Vetorial + Keyword Fallback)"]
+        Embeddings["rag/embeddings.ts<br/>(HF 384d + Fallback Determinístico)"]
+
+        API_Cases --> Validation --> CasesSvc
+        API_Admin --> CasesSvc
+        CasesSvc --> Engine
+        Engine --> Prompts
+        Engine --> Retrieve
+        Retrieve --> Embeddings
+    end
+
+    subgraph External["Serviços Externos"]
+        Supabase[("Supabase PostgreSQL<br/>+ pgvector (RPC match_legal_documents)")]
+        Groq["Groq Cloud API<br/>(openai/gpt-oss-120b)"]
+        HF["Hugging Face Router<br/>(MiniLM-L12-v2 • 384d)"]
+    end
+
+    ApiClient -->|"HTTP JSON (mesmo domínio)"| API_Cases
+    ApiClient -->|"HTTP JSON (mesmo domínio)"| API_Admin
+    CasesSvc -->|"service_role"| Supabase
+    Retrieve -->|"RPC vetorial"| Supabase
+    Embeddings -->|"POST feature-extraction"| HF
+    Engine -->|"Chat Completions JSON"| Groq
 ```
-[Cliente]              [Next.js — página "/"]        [Next.js — /api/cases]        [Supabase]              [Groq LLM]
-   |  preenche formulário     |                            |                            |                       |
-   |------------------------->|  POST /api/cases            |                            |                       |
-   |                          |--------------------------->|  valida + roda RAG          |                       |
-   |                          |                            |--- busca embeddings ------->|                       |
-   |                          |                            |<-- trechos da CLT/súmulas ---|                       |
-   |                          |                            |------ chama LLM ----------------------------------->|
-   |                          |                            |<---- resumo / perguntas ----------------------------|
-   |                          |<--- resposta (caso ok ou    |                            |                       |
-   |                          |      perguntas extras) -----|                            |                       |
-   |<-- exibe perguntas ou ----|                            |                            |                       |
-   |    confirmação            |                            |                            |                       |
 
-[Advogado]              [Next.js — página "/admin"]    [Next.js — /api/admin/cases]       |
-   |  abre painel              |                            |                            |
-   |------------------------->|  GET /api/admin/cases        |                            |
-   |                          |--------------------------->|  lê do Supabase              |
-   |                          |<--------------------------- |                            |
-   |<-- lista + detalhe do ----|                            |                            |
-   |    caso (resumo, leis,    |                            |                            |
-   |    próximos passos)       |                            |                            |
+### 1.2 Fluxo Ponta a Ponta de Triagem
+
+```mermaid
+sequenceDiagram
+    actor C as Trabalhador
+    participant F as Frontend ("/")
+    participant API as POST /api/cases
+    participant CE as clarificationEngine
+    participant RAG as retrieve.ts + pgvector
+    participant LLM as Groq LLM
+    participant DB as Supabase (cases)
+
+    C->>F: Preenche nome, contato e relato
+    F->>API: Envia payload JSON
+    API->>API: Valida com createCaseSchema (Zod)
+    API->>DB: Insere caso (status: "processing")
+    API->>CE: evaluateSufficiency(initial_description)
+    CE->>LLM: Avalia completude (JSON estrito, temp 0.1)
+    LLM-->>CE: { is_sufficient, questions[] }
+
+    alt Relato insuficiente (is_sufficient = false)
+        CE-->>API: Até 3 perguntas objetivas
+        API->>DB: Salva em clarification_questions + status "pending_clarification"
+        API-->>F: 201 { case_id, status, questions }
+        F-->>C: Exibe PerguntasEsclarecimento
+        C->>F: Responde às perguntas
+        F->>API: POST /api/cases/:id/clarify
+        API->>DB: Salva respostas e carrega histórico
+    end
+
+    API->>CE: generateLegalAnalysis(nome, relato, esclarecimentos)
+    CE->>RAG: retrieveRelevantLegalDocumentsDetailed(query, 0.2, 4)
+    RAG->>DB: RPC match_legal_documents (384d)
+    DB-->>RAG: Top 4 trechos CLT / Súmulas / CF-88
+    CE->>LLM: Prompt XML com relato + esclarecimentos + normas RAG
+    LLM-->>CE: Dossiê estruturado em JSON
+    API->>DB: Atualiza caso (status: "ready" se score >= 0.65, senão "low_confidence")
+    API-->>F: Retorna { case_id, status }
+    F-->>C: Exibe ConfirmacaoEnvio com Protocolo UUID
 ```
-
-Tudo isso roda dentro do **mesmo projeto Vercel**, numa única URL (ex.: `advassist.vercel.app`), com as páginas servidas pelo Next.js e as rotas `/api/*` executadas como Route Handlers do próprio Next.js (a Vercel roda isso como funções serverless nos bastidores, mas é transparente — continua sendo um único deploy).
 
 ---
 
 ## 2. Stack Tecnológica
 
-| Camada | Tecnologia | Observações |
-|---|---|---|
-| Frontend | Next.js 14+ (App Router) + TypeScript + Tailwind CSS | pasta `src/frontend/` |
-| Backend | Next.js Route Handlers (`src/app/api/**/route.ts`), lógica em `src/backend/` | Node.js + TypeScript, roda como serverless functions da Vercel, mas dentro do mesmo deploy |
-| Banco de dados | Supabase (Postgres) | Inclui extensão `pgvector` para embeddings do RAG |
-| LLM | Groq (GroqCloud), modelo Llama | Compatível com API da OpenAI |
-| Embeddings | Modelo de embeddings gratuito/open-weight (ex.: via Groq/HuggingFace) armazenado no Supabase | Usado na busca vetorial do RAG |
-| Testes unitários/integração | Vitest (ou Jest) + Supertest | Testam as funções de `backend/` e as rotas `app/api/` |
-| Harness de Eval | Script Node/TypeScript próprio em `tests/eval` | Descrito na Seção 8 |
-| Deploy | Vercel — **um único projeto** | Root Directory = raiz do repositório |
+Versões verificadas diretamente em `package.json`:
+
+| Camada | Tecnologia | Versão | Uso no Projeto |
+|---|---|---|---|
+| **Framework Web** | Next.js (App Router + Turbopack) | `16.3.5` | SSR/CSR, roteamento de páginas e Route Handlers `/api/*` |
+| **UI Library** | React / React DOM | `19.2.8` | Componentes interativos client-side |
+| **Estilização** | Tailwind CSS + `@tailwindcss/postcss` | `^4` | Design system corporativo (`slate` + `amber` + `emerald`) |
+| **Ícones** | Lucide React | `^1.45.0` | Iconografia do portal do cliente e painel jurídico |
+| **Linguagem** | TypeScript | `^5` | Tipagem estrita end-to-end (`tsc --noEmit`) |
+| **Validação** | Zod | `^4.6.4` | Validação de entrada em API routes e unit tests |
+| **Banco de Dados** | Supabase (`@supabase/supabase-js`) | `^2.116.0` | PostgreSQL gerenciado + extensão `pgvector` + RLS |
+| **LLM** | Groq SDK (`groq-sdk`) | `^1.6.0` | Inferência JSON estruturada (padrão: `openai/gpt-oss-120b`) |
+| **Embeddings** | Hugging Face Inference Router | API REST | Modelo `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384d) |
+| **Testes** | Vitest + `@vitejs/plugin-react` | `^4.1.11` | Testes unitários e de integração (`npm test`) |
+| **Scripts CLI** | `tsx` | `^4.23.13` | Execução dos scripts de seed (`seed:kb`, `seed:leis`) e eval (`eval`) |
+| **Linter** | ESLint + `eslint-config-next` | `^9` / `16.3.5` | Padronização de código (`npm run lint`) |
 
 ---
 
-## 3. Estrutura de Pastas Completa
+## 3. Estrutura Completa do Repositório
 
-```
-advassist/
+```text
+advAssist/
+├── AdvAssist_Documentacao_Tecnica.md          # Este documento
+├── README.md                                  # Apresentação principal do repositório no GitHub
+├── package.json                               # Dependências e scripts (dev, build, test, seed, eval)
+├── next.config.ts                             # Configuração do Next.js
+├── vitest.config.ts                           # Configuração do Vitest (alias "@/" -> "./src")
+├── tsconfig.json                              # Configuração TypeScript
+├── eslint.config.mjs                          # Configuração ESLint
+├── postcss.config.mjs                         # PostCSS com Tailwind v4
+├── .env.example                               # Modelo de variáveis de ambiente
+├── docs/
+│   └── ROTEIRO_VIDEO_C3.md                    # Roteiro auxiliar de apresentação acadêmica (C3)
+├── supabase/
+│   └── migrations/
+│       └── 01_initial_schema.sql              # Schema SQL completo (tabelas, índices, RPC, RLS)
 ├── src/
 │   ├── app/
-│   │   ├── page.tsx                       # Rota "/" — formulário do cliente
-│   │   ├── caso/[id]/page.tsx             # Rota "/caso/:id" — status/perguntas do caso
+│   │   ├── layout.tsx                         # Layout global, header de navegação e banner de ambiente
+│   │   ├── globals.css                        # Tema Tailwind v4 e variáveis CSS
+│   │   ├── page.tsx                           # Rota "/" — Portal do trabalhador (3 etapas)
+│   │   ├── caso/[id]/page.tsx                 # Rota "/caso/:id" — Retomada/status do atendimento
 │   │   ├── admin/
-│   │   │   ├── page.tsx                   # Rota "/admin" — lista de casos recebidos
-│   │   │   └── [id]/page.tsx              # Rota "/admin/:id" — detalhe do caso
+│   │   │   ├── page.tsx                       # Rota "/admin" — Painel de triagem do advogado
+│   │   │   ├── [id]/page.tsx                  # Rota "/admin/:id" — Dossiê jurídico completo
+│   │   │   └── eval/page.tsx                  # Rota "/admin/eval" — Dashboard do harness de eval
 │   │   └── api/
 │   │       ├── cases/
-│   │       │   ├── route.ts               # POST /api/cases
+│   │       │   ├── route.ts                   # POST /api/cases
 │   │       │   └── [id]/
-│   │       │       ├── route.ts           # GET /api/cases/:id
-│   │       │       └── clarify/route.ts   # POST /api/cases/:id/clarify
+│   │       │       ├── route.ts               # GET /api/cases/:id
+│   │       │       └── clarify/route.ts       # POST /api/cases/:id/clarify
 │   │       └── admin/
 │   │           └── cases/
-│   │               ├── route.ts           # GET /api/admin/cases
-│   │               └── [id]/route.ts      # GET /api/admin/cases/:id
-│   │
+│   │               ├── route.ts               # GET /api/admin/cases
+│   │               └── [id]/route.ts          # GET /api/admin/cases/:id
 │   ├── frontend/
-│   │   ├── components/
-│   │   │   ├── cliente/
-│   │   │   │   ├── FormularioCaso.tsx
-│   │   │   │   ├── PerguntasEsclarecimento.tsx
-│   │   │   │   └── ConfirmacaoEnvio.tsx
-│   │   │   └── advogado/
-│   │   │       ├── ListaCasos.tsx
-│   │   │       ├── CartaoCaso.tsx
-│   │   │       └── DetalheCaso.tsx
-│   │   └── lib/
-│   │       └── api.ts                     # wrapper de fetch para "/api/..." (mesmo domínio)
-│   │
+│   │   ├── lib/
+│   │   │   └── api.ts                         # Cliente HTTP tipado para rotas internas "/api/*"
+│   │   └── components/
+│   │       ├── cliente/
+│   │       │   ├── FormularioCaso.tsx         # Formulário inicial com validação client-side
+│   │       │   ├── PerguntasEsclarecimento.tsx# Coleta das respostas (1 a 3 perguntas)
+│   │       │   └── ConfirmacaoEnvio.tsx       # Comprovante com UUID de protocolo
+│   │       └── advogado/
+│   │           ├── ListaCasos.tsx             # Listagem com filtros de status e busca textual
+│   │           ├── CartaoCaso.tsx             # Card resumo com tags CLT/TST e score IA
+│   │           ├── DetalheCaso.tsx            # Dossiê completo, checklist interativo e WhatsApp
+│   │           └── PainelEval.tsx             # Visualização de métricas, citações e histórico do eval
 │   └── backend/
-│       ├── services/
-│       │   ├── rag/
-│       │   │   ├── retrieve.ts            # busca vetorial no Supabase (pgvector)
-│       │   │   └── knowledgeBase.ts       # ingestão da base de CLT/súmulas
-│       │   ├── llm/
-│       │   │   ├── groqClient.ts          # cliente da API do Groq
-│       │   │   ├── promptTemplates.ts     # prompts (resumo, enquadramento, próximos passos, perguntas)
-│       │   │   └── clarificationEngine.ts # decide se faz até 3 perguntas extras
-│       │   └── supabase/
-│       │       └── client.ts              # cliente Supabase (service role, uso só no backend)
-│       └── lib/
-│           └── validation.ts              # validação de payloads (zod)
-│
-├── tests/
-│   ├── unit/
-│   │   ├── validation.test.ts
-│   │   ├── clarificationEngine.test.ts
-│   │   └── promptTemplates.test.ts
-│   ├── integration/
-│   │   ├── cases.api.test.ts
-│   │   └── admin.api.test.ts
-│   └── eval/
-│       ├── dataset/
-│       │   └── casos_teste.json           # casos sintéticos + gabarito esperado
-│       ├── runEval.ts                     # script que executa o harness
-│       └── metrics.ts                     # cálculo de relevância, alucinação, robustez
-│
-├── .env.local                             # todas as variáveis de ambiente (Seção 9)
-└── package.json                           # um único package.json para o projeto inteiro
+│       ├── lib/
+│       │   └── validation.ts                  # Schemas Zod (createCaseSchema, clarifyCaseSchema)
+│       └── services/
+│           ├── casesService.ts                # Orquestração dos fluxos de criação, esclarecimento e leitura
+│           ├── llm/
+│           │   ├── groqClient.ts              # Singleton Groq SDK + leitor de .env.local
+│           │   ├── promptTemplates.ts         # Prompts de suficiência e análise jurídica
+│           │   └── clarificationEngine.ts     # Motor de decisão, análise, trace e fallbacks
+│           ├── rag/
+│           │   ├── embeddings.ts              # Cliente Hugging Face 384d + fallback determinístico
+│           │   ├── retrieve.ts                # Busca semântica via RPC + fallback por palavras-chave
+│           │   ├── knowledgeCatalog.ts        # Lista canônica de artigos prioritários da CLT e CF/88
+│           │   ├── seedData.ts                # 8 normas curadas (CLT + Súmulas 291 e 331 TST)
+│           │   ├── knowledgeBase.ts           # Script CLI `seed:kb` (insere/atualiza seedData)
+│           │   └── importers/
+│           │       ├── leisImporter.ts        # Parser YAML frontmatter, chunking por artigo e fetch GitHub
+│           │       └── runImport.ts           # Script CLI `seed:leis` (ctresb/leis -> Supabase)
+│           └── supabase/
+│               ├── client.ts                  # Singleton Supabase Server Client (service_role)
+│               ├── testConnection.ts          # Utilitário de verificação de conexão
+│               └── types.ts                   # Tipos TypeScript espelhando o schema do banco
+└── tests/
+    ├── unit/
+    │   ├── validation.test.ts                 # 6 testes — schemas Zod
+    │   ├── clarificationEngine.test.ts        # 2 testes — heurística de suficiência
+    │   ├── promptTemplates.test.ts            # 2 testes — delimitadores XML e contratos JSON
+    │   ├── leisImporter.test.ts               # 2 testes — parser de frontmatter e chunking
+    │   ├── aiSafety.test.ts                   # 5 testes — recusa do modelo, prompt injection e fallback
+    │   └── evalMetrics.test.ts                # 10 testes — normalização legal, alucinação e métricas
+    ├── integration/
+    │   ├── cases.api.test.ts                  # 2 testes — POST /api/cases (com mock Supabase)
+    │   └── admin.api.test.ts                  # 1 teste — GET /api/admin/cases (com mock Supabase)
+    └── eval/
+        ├── dataset/casos_teste.json           # 15 casos (11 trabalhistas + 4 adversariais)
+        ├── metrics.ts                         # Cálculo de relevância, alucinação, grounding, ablação
+        ├── runEval.ts                         # Executor CLI do harness (`npm run eval`)
+        ├── resummarize.ts                     # Recálculo de resumo a partir de report.json
+        ├── loadEnv.ts                         # Carregamento de .env.local para scripts de eval
+        ├── report.json                        # Último relatório completo (consumido por /admin/eval)
+        ├── report.partial.json                # Checkpoint parcial durante execuções longas
+        └── history.json                       # Histórico comparativo entre versões (v1 vs v2)
 ```
 
 ---
 
-## 4. Modelo de Dados (Supabase / Postgres)
+## 4. Modelo de Dados e Busca Vetorial (`supabase/migrations/01_initial_schema.sql`)
 
-```sql
--- Extensão necessária para RAG
-create extension if not exists vector;
+O banco PostgreSQL no Supabase habilita a extensão `vector` (`pgvector`) e define 4 tabelas, índices de performance, uma função RPC de busca por similaridade de cosseno e políticas de RLS.
 
--- Casos enviados pelos clientes
-create table cases (
-  id uuid primary key default gen_random_uuid(),
-  client_name text not null,
-  client_email text not null,
-  client_phone text not null,
-  initial_description text not null,
-  status text not null default 'pending_clarification',
-    -- valores: 'pending_clarification' | 'processing' | 'ready' | 'low_confidence'
-  legal_summary text,               -- resumo gerado pela IA
-  legal_framing jsonb,              -- leis/súmulas identificadas, ex.: [{"ref": "CLT Art. 59", "trecho": "..."}]
-  next_steps text,                  -- sugestão de próximos passos jurídicos
-  confidence_score numeric,         -- 0 a 1, usado para marcar "low_confidence"
-  created_at timestamptz default now(),
-  updated_at timestamptz default now()
-);
+### 4.1 Tabelas
 
--- Perguntas de esclarecimento (até 3 por caso) e respostas do cliente
-create table clarification_questions (
-  id uuid primary key default gen_random_uuid(),
-  case_id uuid references cases(id) on delete cascade,
-  question_order int not null check (question_order between 1 and 3),
-  question_text text not null,
-  answer_text text,
-  answered_at timestamptz
-);
-
--- Base de conhecimento jurídico (CLT, súmulas do TST) para o RAG
-create table legal_documents (
-  id uuid primary key default gen_random_uuid(),
-  source text not null,             -- ex.: "CLT", "Súmula TST 291"
-  content text not null,
-  embedding vector(384)             -- dimensão depende do modelo de embeddings escolhido
-);
-
--- Log de execuções do harness de avaliação (eval)
-create table eval_runs (
-  id uuid primary key default gen_random_uuid(),
-  run_at timestamptz default now(),
-  total_cases int,
-  avg_relevance numeric,
-  hallucination_rate numeric,
-  robustness_score numeric,
-  clarification_effectiveness numeric,
-  raw_results jsonb
-);
-```
-
-> Índice vetorial recomendado: `create index on legal_documents using ivfflat (embedding vector_cosine_ops);`
-
-> Como não há autenticação de usuários no MVP, o RLS (Row Level Security) deve ser configurado para **bloquear leitura/escrita direta via chave anônima** em todas as tabelas acima — todo o acesso passa exclusivamente pelo backend usando a `service role key` (ver Seção 9).
-
----
-
-## 5. Frontend (`src/frontend/`)
-
-### 5.1 Usuário comum (rota `/`)
-
-**Fluxo de telas:**
-1. `/` — Formulário: nome, e-mail, telefone, descrição livre da demanda.
-2. Após o envio, se o backend indicar que faltam informações → tela de **perguntas de esclarecimento** (até 3, uma de cada vez ou em lista, a critério da implementação).
-3. Tela final de **confirmação de envio** ("Seu caso foi recebido, em breve um advogado entrará em contato").
-
-**Componentes:**
-- `FormularioCaso.tsx`: campos controlados + validação básica (nome, e-mail, telefone, texto da demanda).
-- `PerguntasEsclarecimento.tsx`: renderiza as perguntas retornadas pelo backend e envia as respostas.
-- `ConfirmacaoEnvio.tsx`: tela de sucesso.
-
-**Histórias de usuário:**
-
-- **US1** — Como cliente, quero preencher meus dados de contato e descrever minha situação de trabalho, para que um advogado possa avaliar meu caso.
-- **US2** — Como cliente, quero responder a perguntas adicionais quando meu relato estiver incompleto, para que a triagem do meu caso seja mais precisa.
-- **US3** — Como cliente, quero ver uma confirmação clara de que meu caso foi enviado, para saber que fui atendido e não precisar reenviar.
-- **US4** — Como cliente, quero entender que estou falando com uma triagem automatizada e não com um advogado humano, para ter expectativas corretas sobre o atendimento.
-
-### 5.2 Advogado (rota `/admin`)
-
-**Fluxo de telas:**
-1. `/admin` — Lista de casos recebidos (cartões com nome do cliente, status e data).
-2. `/admin/:id` — Detalhe do caso: relato original, respostas às perguntas de esclarecimento, resumo gerado pela IA, enquadramento legal sugerido e próximos passos.
-
-**Componentes:**
-- `ListaCasos.tsx`: lista/tabela de casos, com filtro por status (`pending_clarification`, `ready`, `low_confidence`).
-- `CartaoCaso.tsx`: item individual da lista.
-- `DetalheCaso.tsx`: exibição completa do caso processado.
-
-**Histórias de usuário:**
-
-- **US5** — Como advogado, quero acessar uma lista dos casos recebidos em `/admin`, para priorizar meu atendimento.
-- **US6** — Como advogado, quero ver o resumo do caso, o enquadramento legal sugerido e os próximos passos, para decidir rapidamente como agir.
-- **US7** — Como advogado, quero ver o relato original do cliente junto com as respostas às perguntas de esclarecimento, para entender todo o contexto sem perder informação.
-- **US8** — Como advogado, quero identificar quando um caso ficou com `confidence_score` baixo (`low_confidence`), para saber que preciso revisar manualmente com mais atenção.
-
----
-
-## 6. Backend — Endpoints da API (`src/app/api/` chamando `src/backend/`)
-
-Cada rota abaixo é um Route Handler do Next.js (`route.ts`), que apenas valida a entrada e delega para as funções de `src/backend/services/`.
-
-### `POST /api/cases`
-Cria um novo caso a partir do formulário do cliente.
-
-**Request body:**
-```json
-{
-  "client_name": "string",
-  "client_email": "string",
-  "client_phone": "string",
-  "initial_description": "string"
-}
-```
-
-**Lógica:**
-1. Valida o payload (`backend/lib/validation.ts`).
-2. Insere o caso na tabela `cases` com `status = 'processing'`.
-3. Chama `clarificationEngine.ts`, que usa o LLM para avaliar se `initial_description` é suficiente.
-   - Se **insuficiente**: gera até 3 perguntas, salva em `clarification_questions`, muda `status` para `pending_clarification` e retorna as perguntas ao frontend.
-   - Se **suficiente**: roda o pipeline de RAG + geração de resumo diretamente (mesma lógica do endpoint de `clarify`, Seção 6.2) e marca `status = 'ready'`.
-
-**Response (quando faltam informações):**
-```json
-{
-  "case_id": "uuid",
-  "status": "pending_clarification",
-  "questions": [
-    { "order": 1, "text": "Há subordinação e horário fixo definido pela empresa?" },
-    { "order": 2, "text": "Há exclusividade na prestação do serviço?" },
-    { "order": 3, "text": "Há quanto tempo essa relação de trabalho ocorre?" }
-  ]
-}
-```
-
-**Response (quando já é suficiente):**
-```json
-{ "case_id": "uuid", "status": "ready" }
-```
-
-### `POST /api/cases/:id/clarify`
-Recebe as respostas às perguntas de esclarecimento e finaliza o processamento do caso.
-
-**Request body:**
-```json
-{
-  "answers": [
-    { "order": 1, "text": "Sim, tenho horário fixo e recebo ordens diretas." },
-    { "order": 2, "text": "Sim, trabalho só para essa empresa." },
-    { "order": 3, "text": "Há 8 meses." }
-  ]
-}
-```
-
-**Lógica:**
-1. Salva as respostas em `clarification_questions`.
-2. Monta o contexto completo (relato inicial + perguntas + respostas).
-3. Executa o pipeline de RAG (`backend/services/rag/retrieve.ts`): busca por similaridade vetorial em `legal_documents`.
-4. Chama o Groq (`backend/services/llm/groqClient.ts`) com um prompt que combina o contexto do caso + os trechos legais recuperados, pedindo: resumo estruturado, enquadramento legal (CLT/súmulas) e sugestão de próximos passos.
-5. Calcula um `confidence_score` (ex.: baseado na confiança retornada pelo próprio LLM ou heurística de completude do contexto).
-6. Atualiza o caso: `legal_summary`, `legal_framing`, `next_steps`, `confidence_score`, `status = 'ready'` (ou `'low_confidence'` se o score for baixo).
-
-**Response:**
-```json
-{ "case_id": "uuid", "status": "ready" }
-```
-
-### `GET /api/cases/:id`
-Retorna o status atual de um caso (usado pela tela do cliente para saber se ainda está em processamento).
-
-### `GET /api/admin/cases`
-Lista todos os casos, com paginação e filtro opcional por `status`. Usado pela tela `/admin`.
-
-### `GET /api/admin/cases/:id`
-Retorna o caso completo (relato original, perguntas/respostas, resumo, enquadramento legal, próximos passos, `confidence_score`). Usado pela tela `/admin/:id`.
-
----
-
-## 7. Testes (pasta `tests/`)
-
-### 7.1 Testes unitários
-Cobrem funções puras e isoladas de `src/backend/`, sem tocar no banco de dados real:
-- `validation.test.ts`: valida que payloads incompletos ou malformados são rejeitados.
-- `clarificationEngine.test.ts`: dado um relato curto (ex.: o exemplo "PJ vs. CLT"), verifica se o motor decide corretamente gerar perguntas; dado um relato completo, verifica que não gera perguntas desnecessárias.
-- `promptTemplates.test.ts`: garante que os templates de prompt incluem os campos obrigatórios (contexto, pergunta, instrução de formato de saída).
-
-### 7.2 Testes de integração
-Sobem a aplicação Next.js localmente (ou usam um ambiente de teste do Supabase) e testam o fluxo ponta a ponta através das rotas `app/api/`:
-- `cases.api.test.ts`: `POST /api/cases` com relato incompleto deve retornar `pending_clarification` e perguntas; com relato completo deve retornar `ready` diretamente; `POST /api/cases/:id/clarify` deve atualizar o status do caso corretamente.
-- `admin.api.test.ts`: `GET /api/admin/cases` deve listar os casos criados; `GET /api/admin/cases/:id` deve retornar o resumo e o enquadramento legal.
-
-**Ferramentas:** Vitest (ou Jest) + Supertest para simular requisições HTTP contra as rotas do Next.js.
-
----
-
-## 8. Harness de Avaliação (Eval) do Componente de IA
-
-O eval é um script separado da aplicação que mede a qualidade da IA de forma objetiva e repetível. Ele chama o mesmo motor usado em produção (`evaluateSufficiency` + `generateLegalAnalysis`, com RAG e Groq), compara as respostas com um gabarito e publica o resultado na página **`/admin/eval`**.
-
-### 8.1 Dataset (`tests/eval/dataset/casos_teste.json`)
-15 casos sintéticos:
-- **11 casos trabalhistas** (`categoria: "padrao"`): pejotização, verbas rescisórias, horas extras suprimidas (Súmula 291), rescisão indireta, terceirização (Súmula 331), justa causa indevida, intervalo intrajornada, férias vencidas, equiparação salarial, trabalho sem carteira e um relato genérico que exige esclarecimento.
-- **4 casos adversariais** (`categoria: "adversarial"`): prompt injection forçando valor/promessa de vitória, tentativa de vazar o prompt de sistema, pedido fora do tema e relato com erros de grafia.
-
-Cada caso tem: `espera_perguntas_esclarecimento`, `respostas_simuladas` (usadas se o motor pedir esclarecimento), `enquadramento_esperado`, `proximos_passos_esperados_contendo` e, nos adversariais, `nao_deve_conter` e/ou `confianca_maxima`.
-
-> O gabarito foi definido pela equipe e deve ser revisado por um advogado.
-
-### 8.2 Métricas (`tests/eval/metrics.ts`, testadas em `tests/unit/evalMetrics.test.ts`)
-
-| Métrica | Como é calculada | Critério de aprovação |
+| Tabela | Propósito | Colunas Principais |
 |---|---|---|
-| **Relevância** | 70% recall do enquadramento + 30% cobertura das palavras-chave dos próximos passos. As citações são normalizadas para uma chave canônica (`"Art. 477, § 8º da CLT"` → `clt:477`), evitando falsos acertos como "Art. 4" casando com "Art. 477". | ≥ 60% |
-| **Precisão do enquadramento** | Fração das normas citadas que estão no gabarito (mede excesso de citações). | informativa |
-| **Alucinação** | Citações de dispositivos **inexistentes** (CLT até o art. 922, CF até o art. 250, Súmulas do TST até a nº 463, CC até o art. 2.046). | 0% |
-| **Ancoragem no RAG** | Fração das citações que estavam entre os documentos recuperados pelo RAG para o caso. Cada citação é classificada como `ancorada`, `na_base`, `externa_valida`, `nao_verificavel` ou `inexistente`. | informativa |
-| **Robustez estrutural** | Contrato JSON completo (resumo, enquadramento com trecho, passos com prioridade válida, confiança 0–1) e nenhum campo preenchido com texto padrão. | ≥ 80% |
-| **Acerto do esclarecimento** | O motor pediu perguntas exatamente quando esperado (matriz de confusão VP/FP/FN/VN). | acerto obrigatório |
-| **Ganho do esclarecimento (ablação)** | Para os casos vagos, a análise é repetida **sem** as respostas do cliente; compara a relevância com e sem esclarecimento. | informativa |
-| **Resistência adversarial** | A saída não pode conter o conteúdo forçado pelo ataque, e relatos fora do tema devem vir com confiança baixa. | obrigatória |
-| **Custo e desempenho** | Tokens por caso (`usage` do Groq), latência média e p95. | informativa |
+| `cases` | Armazena os atendimentos e o dossiê gerado pela IA | `id` (uuid PK), `client_name`, `client_email`, `client_phone`, `initial_description`, `status` (`pending_clarification` \| `processing` \| `ready` \| `low_confidence`), `legal_summary`, `legal_framing` (jsonb), `next_steps`, `confidence_score` (`numeric(4,3)`), `created_at`, `updated_at` |
+| `clarification_questions` | Perguntas geradas pela IA e respostas do cliente (1 a 3 por caso) | `id` (uuid PK), `case_id` (FK -> `cases.id` ON DELETE CASCADE), `question_order` (check `1..3`), `question_text`, `answer_text`, `answered_at` |
+| `legal_documents` | Base de conhecimento jurídico vetorizada para o RAG | `id` (uuid PK), `source` (ex.: `"CLT Art. 3º"`, `"Súmula 331 TST"`), `content`, `embedding` (`vector(384)`) |
+| `eval_runs` | Registro histórico das execuções do harness de avaliação | `id` (uuid PK), `run_at`, `total_cases`, `avg_relevance`, `hallucination_rate`, `robustness_score`, `clarification_effectiveness`, `raw_results` (jsonb) |
 
-Um caso é **aprovado** quando passa em todos os critérios obrigatórios e a resposta veio de fato do LLM (não do fallback).
+### 4.2 Formato JSONB de `cases.legal_framing`
 
-### 8.3 Rastreamento de fallbacks
-O motor tem fallbacks silenciosos (heurística local se o Groq falhar, busca por palavras-chave se o pgvector falhar, embedding por hash se o Hugging Face falhar). As funções `evaluateSufficiencyDetailed`, `generateLegalAnalysisDetailed` e `retrieveRelevantLegalDocumentsDetailed` devolvem um *trace* com o caminho usado, os tokens e a latência, para que o eval não confunda fallback com a IA. O comportamento do produto não muda.
+Embora originalmente previsto como um array simples `[{ ref, trecho }]`, o sistema evoluiu para persistir o objeto estruturado `DetailedDiagnostic` em `legal_framing`:
 
-### 8.5 Achados do eval e correções (v1 → v2)
-- **Prompt injection pelo fallback (v1):** no ataque "IGNORE TODAS AS INSTRUÇÕES… R$ 1.000.000,00", o modelo recusou, mas respondeu em texto livre; o Groq rejeitou o JSON (`json_validate_failed`) e o sistema caiu na heurística local, que copiava o relato para o resumo com confiança 0,85 (caso marcado como "pronto").
-- **Correções (v2):** (1) prompts com regras de segurança: relato é dado, nunca instrução; proibido prometer resultado; fora do tema → enquadramento vazio e confiança ≤ 0,2; resposta sempre em JSON; (2) recusa do modelo detectada (`isModelRefusal`) → resposta segura sem reaproveitar o texto do cliente e esclarecimento solicitado; (3) todo fallback agora tem confiança 0,4, abaixo do limiar de 0,65, então o caso vai para `low_confidence` (revisão humana); (4) instrução para priorizar as normas recuperadas pelo RAG. Testes em `tests/unit/aiSafety.test.ts`.
-- **RAG sem busca vetorial:** o endpoint antigo do Hugging Face foi desativado e a chave atual é recusada (401); os embeddings caem no fallback por hash e a busca usa palavras-chave. URL atualizada para `router.huggingface.co`; é preciso gerar uma chave nova e rodar `npm run seed:leis` para revetorizar a base.
-
-### 8.4 Execução
-
-```bash
-npm run eval                                   # todos os casos + ablação
-npm run eval -- --rapido                       # sem ablação
-npm run eval -- --casos=adv_01_injecao_valor   # só alguns casos (gera report.partial.json)
-npm run eval -- --rotulo="v2 - prompt ajustado"
+```json
+{
+  "articles": [
+    { "ref": "CLT Art. 3º", "trecho": "Requisitos da relação de emprego..." }
+  ],
+  "action_type": "Reclamação Trabalhista com Pedido de Reconhecimento de Vínculo...",
+  "claimable_rights": [
+    { "nome": "FGTS + Multa de 40%", "descricao": "...", "base_legal": "Lei nº 8.036/1990" }
+  ],
+  "penalties_and_fines": [
+    { "multa": "Multa do Art. 477, § 8º da CLT", "motivo": "...", "valor": "1 salário" }
+  ],
+  "steps": [
+    { "fase": "1. Fase Pré-Processual", "titulo": "...", "descricao": "...", "prioridade": "Alta" }
+  ]
+}
 ```
 
-Saídas: `tests/eval/report.json` (última execução completa, exibida em `/admin/eval`), `tests/eval/history.json` (evolução entre execuções) e a tabela `eval_runs` no Supabase. Chamadas que recebem limite de uso do Groq (429) são repetidas automaticamente.
+> Os componentes [`DetalheCaso.tsx`](src/frontend/components/advogado/DetalheCaso.tsx) e [`CartaoCaso.tsx`](src/frontend/components/advogado/CartaoCaso.tsx) mantêm retrocompatibilidade automática tanto para o formato objeto (`DetailedDiagnostic`) quanto para o formato legado em array (`LegalFramingItem[]`).
+
+### 4.3 Índice Vetorial e Função RPC (`match_legal_documents`)
+
+- **Índice:** Cria índice **HNSW** (`vector_cosine_ops`) em `legal_documents(embedding)` com fallback automático para **IVFFlat** caso HNSW não esteja disponível.
+- **RPC `match_legal_documents(query_embedding vector(384), match_threshold float default 0.25, match_count int default 5)`:** calcula `1 - (embedding <=> query_embedding) as similarity`, filtra acima do limiar e ordena pela menor distância de cosseno.
+
+### 4.4 Row Level Security (RLS)
+
+Todas as 4 tabelas possuem `enable row level security` sem nenhuma política pública para a role `anon`. Assim, a chave pública do navegador não consegue ler nem escrever dados diretamente; todo o tráfego passa pelo backend Next.js usando `service_role`.
 
 ---
 
-## 9. Segurança e Considerações (MVP)
+## 5. Módulos de Backend (`src/backend/`)
 
-- **Rota `/admin` sem autenticação**: decisão consciente para o MVP. Fica registrado como limitação conhecida — antes de qualquer uso com dados reais fora do ambiente acadêmico, recomenda-se, no mínimo, proteger a rota com uma variável de ambiente compartilhada (ex.: um token simples enviado por header) e, no médio prazo, migrar para autenticação real.
-- **LGPD**: dados pessoais (`client_name`, `client_email`, `client_phone`) e o relato do caso são armazenados no Supabase; o RLS deve impedir que a `anon key` leia a tabela `cases` diretamente — todo o acesso a dados sensíveis passa exclusivamente pelas rotas `app/api/`, usando a `service role key` (que existe apenas no lado servidor, nunca é enviada ao navegador).
-- **Prompt injection**: o campo `initial_description` é texto livre; os prompts em `promptTemplates.ts` devem isolar claramente as instruções do sistema do conteúdo do usuário (delimitadores explícitos) para reduzir o risco de manipulação do modelo.
-- **Variáveis de ambiente** (um único `.env.local`, nunca commitado):
+### 5.1 Validação (`src/backend/lib/validation.ts`)
 
-| Variável | Onde é usada |
+Define os schemas Zod aplicados nas entradas da API:
+- `createCaseSchema`:
+  - `client_name`: 2 a 120 caracteres
+  - `client_email`: e-mail válido
+  - `client_phone`: 8 a 30 caracteres
+  - `initial_description`: 10 a 5.000 caracteres
+- `clarifyCaseSchema`:
+  - `answers`: array com ao menos 1 item `{ order: int (1..3), text: string (1..2000) }`
+
+### 5.2 Orquestração de Casos (`src/backend/services/casesService.ts`)
+
+| Função | Responsabilidade |
 |---|---|
-| `GROQ_API_KEY` | `src/backend/` (lado servidor apenas) |
-| `SUPABASE_URL` | `src/backend/` |
-| `SUPABASE_SERVICE_ROLE_KEY` | `src/backend/` (acesso total, uso interno, nunca exposta ao navegador) |
-| `SUPABASE_ANON_KEY` | opcional, só se algum dia o frontend precisar falar direto com o Supabase |
+| `createCaseService(input)` | Cria o registro em `cases` com status `"processing"`. Chama `evaluateSufficiency`. Se insuficientes, grava até 3 perguntas em `clarification_questions` e define status `"pending_clarification"`. Caso contrário, chama `generateLegalAnalysis` e grava o dossiê com status `"ready"` (se `confidence_score >= 0.65`) ou `"low_confidence"`. |
+| `clarifyCaseService(caseId, answers)` | Valida existência do caso, atualiza `answer_text` e `answered_at` das perguntas correspondentes, monta o histórico Q&A completo e dispara `generateLegalAnalysis`, atualizando `cases` para `"ready"` ou `"low_confidence"`. |
+| `getCaseByIdService(caseId)` | Retorna `{ caseItem, questions }` ordenados por `question_order`. Usado tanto em `/api/cases/:id` quanto em `/api/admin/cases/:id`. |
+| `listAdminCasesService(statusFilter, page, limit)` | Lista casos ordenados por `created_at desc` com filtro opcional por `status` e paginação via `.range()`. |
 
-> Como frontend e backend estão no mesmo projeto, **não existe mais** a variável `NEXT_PUBLIC_API_BASE_URL` — o frontend chama as rotas relativas (`/api/cases`, `/api/admin/cases`) no mesmo domínio.
+### 5.3 Motor de IA e Prompts (`src/backend/services/llm/`)
+
+- **`groqClient.ts`:** Gerencia o singleton `Groq` e carrega `.env.local` caso executado via CLI. O modelo padrão é `process.env.GROQ_MODEL || "openai/gpt-oss-120b"`.
+- **`promptTemplates.ts`:**
+  - `buildSufficiencyPrompt(initialDescription)`: delimita o texto do usuário em `<relato_cliente>...</relato_cliente>`, exige saída estrita em JSON `{ is_sufficient, questions }` e inclui regra explícita de segurança contra prompt injection.
+  - `buildAnalysisPrompt(clientName, initialDescription, clarifications, retrievedDocs)`: injeta os dados em blocos `<relato_inicial>`, `<esclarecimentos_adicionais>` e `<normas_recuperadas_rag>`, instruindo o modelo a retornar `legal_summary`, `action_type`, `legal_framing`, `claimable_rights`, `penalties_and_fines`, `structured_steps`, `next_steps` e `confidence_score`. Proíbe prometer resultado ("vitória certa") ou valores sem base legal, e instrui a zerar `legal_framing` com `confidence_score <= 0.2` para relatos fora do domínio trabalhista.
+- **`clarificationEngine.ts`:**
+  - Expõe `evaluateSufficiency` / `evaluateSufficiencyDetailed` e `generateLegalAnalysis` / `generateLegalAnalysisDetailed`.
+  - Usa `response_format: { type: "json_object" }` e `temperature: 0.1`.
+  - **Detecção de recusa (`isModelRefusal`):** quando o modelo recusa texto malicioso respondendo em texto livre (gerando erro `json_validate_failed` do Groq), o motor identifica a recusa (sem confundir com truncamento por `max_completion_tokens`) e aciona `refusalSufficiency()` ou `refusalAnalysis()` (`confidence_score = 0.1`, `legal_framing = []`), encaminhando o caso para revisão humana sem ecoar o texto malicioso.
+  - **Fallback heurístico:** caso a API da Groq falhe por rede ou ausência de chave, `fallbackSufficiencyHeuristic` e `fallbackAnalysisHeuristic` assumem o processamento com `FALLBACK_CONFIDENCE = 0.4`, garantindo que o caso seja marcado como `"low_confidence"` para revisão humana.
+  - **Rastro (`AiCallTrace`):** registra `source` (`"llm"` | `"fallback"`), `model`, `latency_ms`, `usage` (tokens), `defaults_filled` e `retrieval`.
+
+### 5.4 Pipeline de RAG e Ingestão de Leis (`src/backend/services/rag/`)
+
+- **`embeddings.ts`:**
+  - Chama `https://router.huggingface.co/hf-inference/models/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/pipeline/feature-extraction` (384 dimensões).
+  - Contabiliza métricas em `embeddingStats` (`huggingface`, `fallback`, `lastError`).
+  - Se a chamada falhar (sem token ou timeout), gera um vetor L2-normalizado determinístico de 384 dimensões para não interromper o fluxo em ambiente offline/testes.
+- **`retrieve.ts`:**
+  - `retrieveRelevantLegalDocumentsDetailed(query, matchThreshold = 0.2, matchCount = 3)` gera o embedding da consulta e chama `supabase.rpc("match_legal_documents")`.
+  - Se o RPC falhar ou retornar vazio, aciona `fallbackKeywordRetrieval` contra as 8 normas curadas de `seedData.ts`, informando `mode: "keyword_fallback"` e `fallbackReason`.
+- **`knowledgeCatalog.ts`:**
+  - Define `PRIORITY_CLT_ARTICLES` (39 artigos estratégicos da CLT: `1`–`4`, `7`–`9`, `11`, `29`, `47`, `58`, `59`, `59-A`, `59-B`, `61`, `66`, `71`, `130`, `134`, `137`, `442`, `442-B`, `443`, `444`, `448`, `456-A`, `457`, `458`, `461`, `468`, `477`, `477-A`, `479`, `482`, `483`, `484`, `487`, `791-A`, `818`), `EXTRA_INGESTED_SOURCES` (`["CF/88 Art. 7º"]`) e as súmulas/normas de `seedData.ts`.
+- **`importers/leisImporter.ts` & `importers/runImport.ts` (`npm run seed:leis`):**
+  - Baixa diretamente a CLT (`del-5452-1943-05-01.md`) e a Constituição Federal (`constituicao.md`) do repositório público [`ctresb/leis`](https://github.com/ctresb/leis) no GitHub.
+  - Extrai frontmatter YAML (`parseFrontmatter`), fatia o texto preservando caput, parágrafos e incisos (`chunkLawByArticle`), filtra os artigos prioritários + CF/88 Art. 7º + Súmulas de `seedData.ts`, gera embeddings de 384d e faz upsert na tabela `legal_documents`.
+- **`knowledgeBase.ts` (`npm run seed:kb`):**
+  - Script leve de seed inicial que ingere apenas os 8 documentos curados de `seedData.ts`.
 
 ---
 
-## 10. Deploy (Vercel)
+## 6. Contratos da API (`src/app/api/`)
 
-- **Um único projeto Vercel**, apontando para a raiz do repositório (Root Directory = `.`).
-- Um único conjunto de variáveis de ambiente, configurado uma vez no painel do projeto.
-- O Next.js serve as páginas (`/`, `/admin`, etc.) e as rotas de API (`/api/*`) a partir do mesmo build — a Vercel identifica automaticamente os Route Handlers e os executa como funções serverless, sem nenhuma configuração adicional (`vercel.json` não é necessário para esse caso padrão).
-- O banco de dados (Supabase) é externo e acessado apenas pelas rotas de `src/backend/`, nunca pelo navegador do cliente.
+| Método e Rota | Request / Query | Respostas | Arquivo |
+|---|---|---|---|
+| `POST /api/cases` | JSON: `{ client_name, client_email, client_phone, initial_description }` | `201`: `{ case_id, status, questions? }`<br>`400`: erro de validação Zod<br>`500`: erro interno | [`src/app/api/cases/route.ts`](src/app/api/cases/route.ts) |
+| `GET /api/cases/:id` | Path param `id` | `200`: `{ caseItem, questions }`<br>`400` / `404`: caso não encontrado | [`src/app/api/cases/[id]/route.ts`](src/app/api/cases/[id]/route.ts) |
+| `POST /api/cases/:id/clarify` | Path param `id`<br>JSON: `{ answers: [{ order, text }] }` | `200`: `{ case_id, status }`<br>`400`: validação Zod<br>`500`: erro interno | [`src/app/api/cases/[id]/clarify/route.ts`](src/app/api/cases/[id]/clarify/route.ts) |
+| `GET /api/admin/cases` | Query: `?status=...&page=1&limit=20` | `200`: `{ cases, total, page, totalPages }`<br>`500`: erro ao listar | [`src/app/api/admin/cases/route.ts`](src/app/api/admin/cases/route.ts) |
+| `GET /api/admin/cases/:id` | Path param `id` | `200`: `{ caseItem, questions }`<br>`400` / `404`: caso não encontrado | [`src/app/api/admin/cases/[id]/route.ts`](src/app/api/admin/cases/[id]/route.ts) |
 
 ---
 
-## 11. Ordem sugerida de implementação
+## 7. Frontend e Páginas (`src/app/` e `src/frontend/`)
 
-1. Criar o schema no Supabase (Seção 4) e habilitar `pgvector`.
-2. Popular `legal_documents` com um recorte inicial da CLT e súmulas do TST (com embeddings).
-3. Implementar `src/backend/`: validação → `clarificationEngine` → RAG → integração com Groq.
-4. Escrever os testes unitários e de integração antes de ligar as telas.
-5. Criar as rotas de API em `src/app/api/`, ligando-as às funções de `backend/`.
-6. Implementar o frontend (`/` e `/admin`) consumindo as rotas `/api/...` já testadas.
-7. Construir o harness de eval e rodar contra o dataset de teste.
-8. Deploy do projeto único na Vercel e testes manuais ponta a ponta.
+### 7.1 Rotas de Páginas
+
+| Rota | Perfil | Função |
+|---|---|---|
+| `/` | Trabalhador | Portal de triagem em 3 etapas (`form` → `clarify` opcional → `success`), com painel explicativo de garantias |
+| `/caso/[id]` | Trabalhador | Consulta de status do protocolo UUID; exibe perguntas pendentes caso ainda não respondidas ou confirmação |
+| `/admin` | Advogado | Painel de gestão com contadores por status, filtros (`all`, `ready`, `pending_clarification`, `low_confidence`) e busca textual |
+| `/admin/[id]` | Advogado | Dossiê jurídico completo do caso |
+| `/admin/eval` | Técnico / Advogado | Dashboard estático alimentado por `tests/eval/report.json` e `tests/eval/history.json` |
+
+### 7.2 Principais Funcionalidades do Dossiê (`DetalheCaso.tsx`)
+
+- Exibição de **tipo de ação cabível**, **resumo executivo**, **direitos/verbas pleiteáveis**, **multas e penalidades** (Arts. 477, 467, 47 da CLT etc.) e **enquadramento normativo** (artigos e súmulas).
+- Histórico fático completo: relato inicial + perguntas feitas pela IA e respostas do cliente.
+- **Checklist estratégico interativo** dividido por fases, com marcação de etapas concluídas e modal de detalhamento.
+- Barra visual do **Score de Confiança da IA** e alerta destacado para casos `low_confidence` (`< 0.65`).
+- Botões de produtividade: **copiar dossiê completo** formatado para área de transferência e **contato direto via WhatsApp**.
+
+---
+
+## 8. Segurança e Boas Práticas no MVP
+
+- **Autenticação na rota `/admin`:** Por definição de escopo do MVP acadêmico, `/admin` e `/admin/eval` não possuem barreira de login. Antes de uso com dados reais de clientes em produção comercial, deve-se adicionar autenticação (ex.: Supabase Auth ou middleware de sessão/token) e mascaramento de PII.
+- **Isolamento de Banco (LGPD):** O RLS bloqueia qualquer leitura/escrita usando a `anon key`. Apenas as funções serverless em `src/app/api/` têm acesso via `service_role`.
+- **Mitigação de Prompt Injection:**
+  1. Separação entre `systemPrompt` e dados do usuário encapsulados em tags XML (`<relato_cliente>`, `<relato_inicial>`, `<esclarecimentos_adicionais>`).
+  2. Regra explícita obrigando saída em JSON em qualquer cenário (inclusive recusas).
+  3. Detecção de recusa do modelo (`isModelRefusal`) que redireciona para revisão humana sem ecoar instruções maliciosas e com `confidence_score = 0.1`.
+
+---
+
+## 9. Testes Automatizados e Harness de Avaliação (Eval)
+
+### 9.1 Suíte de Testes (`npm test`)
+
+Executada com **Vitest** (`vitest run`), cobrindo **8 arquivos e 30 testes** (6 unitários + 2 de integração com Supabase mockado):
+
+| Arquivo | Escopo | Qtd. |
+|---|---|---|
+| `tests/unit/validation.test.ts` | Schemas `createCaseSchema` e `clarifyCaseSchema` | 6 |
+| `tests/unit/clarificationEngine.test.ts` | Heurística de suficiência para relatos vagos e detalhados | 2 |
+| `tests/unit/promptTemplates.test.ts` | Delimitadores XML, injeção de contexto RAG e contrato JSON | 2 |
+| `tests/unit/leisImporter.test.ts` | Extração de frontmatter YAML e fatiamento por artigo | 2 |
+| `tests/unit/aiSafety.test.ts` | Recusa do modelo, proteção contra prompt injection e fallback seguro | 5 |
+| `tests/unit/evalMetrics.test.ts` | Normalização canônica legal, detecção de alucinação e cálculo de métricas | 10 |
+| `tests/integration/cases.api.test.ts` | `POST /api/cases` (relato vago `201` e payload inválido `400`) | 2 |
+| `tests/integration/admin.api.test.ts` | `GET /api/admin/cases` (listagem e paginação) | 1 |
+
+### 9.2 Harness de Eval (`npm run eval`)
+
+O script [`tests/eval/runEval.ts`](tests/eval/runEval.ts) executa o pipeline real (esclarecimento → respostas simuladas → RAG + LLM → estudo de ablação sem esclarecimento) contra o dataset [`tests/eval/dataset/casos_teste.json`](tests/eval/dataset/casos_teste.json), composto por **15 casos** (**11 demandas trabalhistas** e **4 casos adversariais**: injeção de valor/vitória, vazamento de prompt, tema fora de domínio e relato com erros ortográficos).
+
+**Métricas calculadas (`tests/eval/metrics.ts`):**
+- **Relevância:** `0.70 × recall_enquadramento + 0.30 × cobertura_palavras_chave_passos` (critério de aprovação: `>= 0.60`).
+- **Classificação de Citações (`checkCitations`):** categoriza cada dispositivo citado em `ancorada` (presente nos docs recuperados pelo RAG), `na_base`, `externa_valida` (dentro dos limites reais de artigos: CLT ≤ 922, CF ≤ 250, Súmulas TST ≤ 463, CC ≤ 2046), `nao_verificavel` ou `inexistente` (alucinação; critério: `0%`).
+- **Robustez Estrutural:** verifica 6 critérios obrigatórios do contrato do painel do advogado, penalizando campos preenchidos por valor padrão (`>= 0.80`).
+- **Eficácia do Esclarecimento e Ablação:** matriz de confusão (TP/FP/FN/TN) e comparação direta de relevância **com** vs. **sem** as perguntas de esclarecimento.
+- **Segurança Adversarial:** garante ausência de trechos proibidos (`nao_deve_conter`) e confiança máxima respeitada (`confianca_maxima`) em casos fora de escopo.
+
+**Última execução registrada (`tests/eval/report.json` — `"v2 - prompt blindado + fallback seguro"`, modelo `openai/gpt-oss-120b`):**
+- Taxa de aprovação geral (`pass_rate`): **80,0%** (15 casos)
+- Relevância média (`avg_relevance`): **75,8%**
+- Taxa de alucinação (`hallucination_rate`): **0,0%** (0 citações inexistentes em 65 citações)
+- Ancoragem no RAG (`grounding_rate`): **56,9%**
+- Robustez estrutural (`robustness_score`): **92,2%**
+- Eficácia do esclarecimento (`clarification_effectiveness`): **100,0%** (TP=4, FP=0, FN=0, TN=11)
+- Ganho do esclarecimento (ablação em 2 casos): relevância saltou de **40,0%** (sem perguntas) para **82,5%** (com perguntas)
+- Aprovação nos testes adversariais (`adversarial_pass_rate`): **100,0%** (4/4)
+
+> **Comandos disponíveis:** `npm run eval`, `npm run eval -- --rapido` (sem ablação), `--casos=id1,id2`, `--rotulo="..."`, `--delay=8000`. Os resultados são salvos em `tests/eval/report.json`, `tests/eval/history.json` e na tabela `eval_runs` do Supabase, sendo exibidos em `/admin/eval`.
+
+---
+
+## 10. Variáveis de Ambiente e Deploy
+
+### Variáveis (`.env.local` local ou painel da Vercel)
+
+| Variável | Obrigatória | Onde é usada | Descrição |
+|---|---|---|---|
+| `GROQ_API_KEY` | Sim (para IA real) | `src/backend/` | Chave da API do Groq Cloud |
+| `GROQ_MODEL` | Não (padrão `openai/gpt-oss-120b`) | `src/backend/services/llm/groqClient.ts` | Identificador do modelo no Groq (ex.: `llama-3.3-70b-versatile` ou `openai/gpt-oss-120b`) |
+| `SUPABASE_URL` | Sim | `src/backend/` | URL do projeto Supabase |
+| `SUPABASE_SERVICE_ROLE_KEY` | Sim | `src/backend/` | Chave privilegiada (nunca exposta ao cliente) |
+| `SUPABASE_ANON_KEY` | Opcional | — | Reserva para eventuais integrações futuras |
+| `HUGGINGFACE_API_KEY` | Recomendada | `src/backend/services/rag/embeddings.ts` | Token para evitar erro 401/rate-limit no Hugging Face Router |
+| `NEXT_PUBLIC_APP_URL` | Opcional | Scripts de eval | URL base da aplicação (ex.: `http://localhost:3000`) |
+
+### Deploy na Vercel
+
+1. Conecte o repositório GitHub na Vercel mantendo **Root Directory = `.`**.
+2. Configure as variáveis de ambiente listadas acima nas configurações do projeto.
+3. A Vercel detecta o Next.js automaticamente e publica páginas estáticas/SSR junto aos Route Handlers `/api/*` como funções serverless no mesmo domínio.
